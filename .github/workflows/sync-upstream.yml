@@ -1,0 +1,65 @@
+name: Sync upstream
+
+# 每天把上游 imetn/calends 的 main 合并进本 fork 的 main。
+# - 只做 merge，不强推；有冲突就中止并失败（GitHub 会给仓库所有者发失败通知邮件）。
+# - 不改动本 fork 自己的提交（local/wrangler.jsonc、本 workflow）。
+# - 如果合并结果改动了 .github/workflows/ 下的文件，GITHUB_TOKEN 无权推送这类变更，
+#   此时本任务失败、不推送，需要人工 git pull 上游后手动推送。
+
+on:
+  schedule:
+    # 02:17 UTC = 10:17 Asia/Shanghai
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge upstream main
+        id: merge
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/imetn/calends.git
+          git fetch --no-tags upstream main
+          echo "fork main:     $(git rev-parse HEAD)"
+          echo "upstream main: $(git rev-parse upstream/main)"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git merge --no-edit --no-ff upstream/main; then
+            echo "::error::合并上游时有冲突，已中止，未推送。请人工处理冲突后再推送。"
+            git diff --name-only --diff-filter=U || true
+            git merge --abort || true
+            exit 1
+          fi
+          if ! git diff --quiet ORIG_HEAD HEAD -- .github/workflows; then
+            echo "::error::上游改动了 .github/workflows/，GITHUB_TOKEN 不能推送 workflow 文件变更，未推送。请人工合并并推送。"
+            git diff --name-only ORIG_HEAD HEAD -- .github/workflows || true
+            exit 1
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push to fork main
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git push origin HEAD:main
+          echo "Pushed $(git rev-parse HEAD)"
