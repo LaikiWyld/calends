@@ -1,14 +1,7 @@
 name: Docker image
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-    # 只作用于分支；打 tag 必定构建
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - LICENSE
+  # Publishing is a separate, manual decision after review.
   workflow_dispatch:
 
 permissions:
