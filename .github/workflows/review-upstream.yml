@@ -1,0 +1,92 @@
+name: Review Calends upstream
+on:
+  schedule:
+    - cron: '17 1 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: calends-weekly-review
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'LaikiWyld/calends' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      upstream: ${{ steps.candidate.outputs.upstream }}
+      tree: ${{ steps.candidate.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: candidate
+        run: |
+          git fetch --no-tags https://github.com/imetn/calends.git refs/heads/main
+          sha=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$sha" HEAD; then
+            echo 'Already up to date.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          tree=$(git merge-tree --write-tree HEAD "$sha")
+          if ! git diff --quiet HEAD "$tree" -- .github/workflows local; then
+            echo "::error::Workflow or private configuration changes require manual review."
+            exit 1
+          fi
+          echo "upstream=$sha" >> "$GITHUB_OUTPUT"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          # Materialize the prospective merge only in this disposable checkout.
+          git read-tree -mu "$tree"
+      - if: steps.candidate.outputs.upstream || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - if: steps.candidate.outputs.upstream || github.event_name == 'workflow_dispatch'
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm run i18n:check
+          npm test
+          npm run build
+
+  propose:
+    needs: check
+    if: needs.check.result == 'success' && needs.check.outputs.upstream != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Propose the exact tested revision without executing upstream code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check.outputs.upstream }}
+          TREE: ${{ needs.check.outputs.tree }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]]
+          repo=$GITHUB_REPOSITORY
+          owner=$GITHUB_REPOSITORY_OWNER
+          branch="review/calends-$SHA"
+          prior=$(gh api --method GET "repos/$repo/pulls" -f state=all -f head="$owner:$branch" -f base=main --jq '.[0].html_url // empty')
+          if [[ -n "$prior" ]]; then echo "$prior" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          git fetch --no-tags https://github.com/imetn/calends.git refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(git merge-tree --write-tree HEAD "$SHA")" = "$TREE"
+          git diff --quiet HEAD "$TREE" -- .github/workflows local
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$SHA:refs/heads/$branch"
+          gh pr create --repo "$repo" --base main --head "$branch" --assignee "$owner" \
+            --title "审阅 Calends 上游更新 ${SHA:0:10}" \
+            --body "@$owner 已在当前主分支上验证合并结果。请确认后再合并，部署需另行确认。[测试记录]($GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID)" | tee -a "$GITHUB_STEP_SUMMARY"
