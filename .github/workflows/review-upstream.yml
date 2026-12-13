@@ -68,7 +68,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Propose the exact tested revision without executing upstream code
+      - name: Merge the exact tested revision without executing upstream code
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.check.outputs.upstream }}
@@ -87,6 +87,10 @@ jobs:
           test "$(git merge-tree --write-tree HEAD "$SHA")" = "$TREE"
           git diff --quiet HEAD "$TREE" -- .github/workflows local
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$SHA:refs/heads/$branch"
-          gh pr create --repo "$repo" --base main --head "$branch" --assignee "$owner" \
-            --title "审阅 Calends 上游更新 ${SHA:0:10}" \
-            --body "@$owner 已在当前主分支上验证合并结果。请确认后再合并，部署需另行确认。[测试记录]($GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID)" | tee -a "$GITHUB_STEP_SUMMARY"
+          url=$(gh pr create --repo "$repo" --base main --head "$branch" \
+            --title "合并 Calends 上游更新 ${SHA:0:10}" \
+            --body "已在当前主分支上验证合并结果，自动合入 main。未部署，镜像未发布。[测试记录]($GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID)")
+          echo "$url" >> "$GITHUB_STEP_SUMMARY"
+          # A merge commit keeps upstream history, so next week's ancestor check works.
+          # sha pins the merge to the tested revision. Merging does not deploy or publish.
+          gh api --method PUT "repos/$repo/pulls/${url##*/}/merge" -f merge_method=merge -f sha="$SHA" --jq .message | tee -a "$GITHUB_STEP_SUMMARY"
